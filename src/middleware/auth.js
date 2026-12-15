@@ -15,10 +15,11 @@ export function readCookie(req, name) {
 }
 
 export function cookieOptions(maxAgeMs) {
+  const secure = process.env.COOKIE_SECURE === 'true'
   return {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.COOKIE_SECURE === 'true',
+    sameSite: secure && process.env.COOKIE_SAME_SITE === 'none' ? 'none' : 'lax',
+    secure,
     path: '/api',
     ...(maxAgeMs ? { maxAge: maxAgeMs } : {}),
   }
