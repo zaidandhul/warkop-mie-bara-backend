@@ -75,12 +75,17 @@ export async function listOrders({ status, date } = {}) {
 export async function updateOrderStatus(orderCode, nextStatus, staffId = null) {
   if (!ORDER_STATUSES.includes(nextStatus)) throw fail('Status pesanan tidak dikenal.')
   return withTransaction(async (connection) => {
-    const [rows] = await connection.execute('SELECT status, paid_at FROM orders WHERE order_code = ?', [orderCode])
+    const [rows] = await connection.execute(
+      'SELECT status, payment_method, paid_at FROM orders WHERE order_code = ? FOR UPDATE', [orderCode]
+    )
     if (!rows.length) throw fail('Pesanan tidak ditemukan.', 404)
     const current = rows[0].status
     const problem = transitionProblem(current, nextStatus, Boolean(rows[0].paid_at))
     if (problem) throw fail(problem.message, problem.statusCode)
     const cancelling = nextStatus === 'dibatalkan'
+    if (!cancelling && rows[0].payment_method === 'qris' && !rows[0].paid_at) {
+      throw fail('Verifikasi pembayaran QRIS sebelum melanjutkan pesanan.', 409)
+    }
 
     // WHERE status = current: kalau tablet lain sudah mengubahnya duluan, tidak ada baris yang berubah.
     // Pembatalan juga mensyaratkan belum lunas, kalau kasir menandai lunas di saat yang sama.
@@ -104,6 +109,9 @@ export async function updateOrderPayment(orderCode, method, staffId, reference) 
       'SELECT status, payment_method, qris_claimed_at, qris_reference, paid_method AS paidMethod FROM orders WHERE order_code = ? FOR UPDATE', [orderCode]
     )
     if (!before.length) throw fail('Pesanan tidak ditemukan.', 404)
+    if (method === null && before[0].payment_method === 'qris' && before[0].status !== 'menunggu') {
+      throw fail('Pembayaran QRIS hanya bisa dibatalkan saat pesanan masih menunggu.', 409)
+    }
     let verifiedReference = null
     if (method && before[0].payment_method === 'qris') {
       if (before[0].paidMethod) throw fail('Pesanan sudah ditandai lunas.', 409)
