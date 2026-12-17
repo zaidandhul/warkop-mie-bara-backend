@@ -28,11 +28,9 @@ export function validateOrderRequest(payload, { staffId = null } = {}) {
   if (phone === null) {
     throw invalid('Nomor HP tidak valid. Gunakan nomor HP Indonesia yang diawali 08, +62, atau 62 (10–13 digit).')
   }
-  // Hanya bayar di kasir. Tanpa payment gateway, pesanan 'online' akan terlihat seperti sudah dibayar
-  // padahal belum; nilai 'online' di kolom hanya tersisa untuk data lama.
   const paymentMethod = staffId ? 'cashier' : payload.paymentMethod
   if (paymentMethod === 'online') throw invalid('Pembayaran online belum tersedia. Silakan bayar di kasir.')
-  if (paymentMethod !== 'cashier') throw invalid('Metode pembayaran tidak valid.')
+  if (!['cashier', 'qris'].includes(paymentMethod)) throw invalid('Metode pembayaran tidak valid.')
   return { items: payload.items, tableNumber, name, phone, paymentMethod }
 }
 

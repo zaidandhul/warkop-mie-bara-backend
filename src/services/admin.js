@@ -45,7 +45,7 @@ export async function listOrders({ status, date } = {}) {
   const [orders] = await pool.execute(
     `SELECT o.id AS internalId, o.order_code AS id, o.status, o.table_number AS tableNumber,
             o.customer_name AS customerName, o.customer_phone AS customerPhone, o.payment_method AS paymentMethod, o.source,
-            o.subtotal, o.fee, o.total, o.paid_at AS paidAt, o.paid_method AS paidMethod,
+            o.qris_claimed_at AS qrisClaimedAt, o.subtotal, o.fee, o.total, o.paid_at AS paidAt, o.paid_method AS paidMethod,
             o.created_at AS createdAt, o.updated_at AS updatedAt,
             creator.username AS createdBy, payer.username AS paidBy
        FROM orders o
@@ -75,12 +75,17 @@ export async function listOrders({ status, date } = {}) {
 export async function updateOrderStatus(orderCode, nextStatus, staffId = null) {
   if (!ORDER_STATUSES.includes(nextStatus)) throw fail('Status pesanan tidak dikenal.')
   return withTransaction(async (connection) => {
-    const [rows] = await connection.execute('SELECT status, paid_at FROM orders WHERE order_code = ?', [orderCode])
+    const [rows] = await connection.execute(
+      'SELECT status, payment_method, paid_at FROM orders WHERE order_code = ? FOR UPDATE', [orderCode]
+    )
     if (!rows.length) throw fail('Pesanan tidak ditemukan.', 404)
     const current = rows[0].status
     const problem = transitionProblem(current, nextStatus, Boolean(rows[0].paid_at))
     if (problem) throw fail(problem.message, problem.statusCode)
     const cancelling = nextStatus === 'dibatalkan'
+    if (!cancelling && rows[0].payment_method === 'qris' && !rows[0].paid_at) {
+      throw fail('Verifikasi pembayaran QRIS sebelum melanjutkan pesanan.', 409)
+    }
 
     // WHERE status = current: kalau tablet lain sudah mengubahnya duluan, tidak ada baris yang berubah.
     // Pembatalan juga mensyaratkan belum lunas, kalau kasir menandai lunas di saat yang sama.
@@ -95,20 +100,36 @@ export async function updateOrderStatus(orderCode, nextStatus, staffId = null) {
 }
 
 // method 'tunai' | 'qris_manual' menandai lunas; null membatalkan tanda lunas (salah pencet).
-export async function updateOrderPayment(orderCode, method, staffId) {
+export async function updateOrderPayment(orderCode, method, staffId, reference) {
   if (method !== null && !PAID_METHODS.includes(method)) {
     throw fail('Metode pembayaran harus "tunai" atau "qris_manual" (atau null untuk membatalkan lunas).')
   }
   return withTransaction(async (connection) => {
     const [before] = await connection.execute(
-      'SELECT status, paid_method AS paidMethod FROM orders WHERE order_code = ? FOR UPDATE', [orderCode]
+      'SELECT status, payment_method, qris_claimed_at, qris_reference, paid_method AS paidMethod FROM orders WHERE order_code = ? FOR UPDATE', [orderCode]
     )
     if (!before.length) throw fail('Pesanan tidak ditemukan.', 404)
+    if (method === null && before[0].payment_method === 'qris' && before[0].status !== 'menunggu') {
+      throw fail('Pembayaran QRIS hanya bisa dibatalkan saat pesanan masih menunggu.', 409)
+    }
+    let verifiedReference = null
+    if (method && before[0].payment_method === 'qris') {
+      if (before[0].paidMethod) throw fail('Pesanan sudah ditandai lunas.', 409)
+      if (method !== 'qris_manual' || !before[0].qris_claimed_at) throw fail('Tunggu pengajuan verifikasi QRIS.', 409)
+      verifiedReference = typeof reference === 'string' ? reference.trim().toUpperCase() : ''
+      if (!/^[A-Z0-9-]{1,100}$/.test(verifiedReference)) throw fail('Referensi transaksi merchant tidak valid.')
+      if (before[0].qris_reference && before[0].qris_reference !== verifiedReference) {
+        throw fail('Gunakan referensi transaksi yang tercatat untuk pesanan ini.', 409)
+      }
+    }
     const [result] = method
       ? await connection.execute(
-        `UPDATE orders SET paid_at = CURRENT_TIMESTAMP, paid_method = ?, paid_by_staff_id = ?
-          WHERE order_code = ? AND paid_at IS NULL AND status <> 'dibatalkan'`, [method, staffId, orderCode]
-      )
+        `UPDATE orders SET paid_at = CURRENT_TIMESTAMP, paid_method = ?, paid_by_staff_id = ?, qris_reference = COALESCE(?, qris_reference)
+          WHERE order_code = ? AND paid_at IS NULL AND status <> 'dibatalkan'`, [method, staffId, verifiedReference, orderCode]
+      ).catch((error) => {
+        if (error.code === 'ER_DUP_ENTRY') throw fail('Referensi transaksi sudah digunakan.', 409)
+        throw error
+      })
       : await connection.execute(
         `UPDATE orders SET paid_at = NULL, paid_method = NULL, paid_by_staff_id = NULL
           WHERE order_code = ? AND paid_at IS NOT NULL`, [orderCode]
