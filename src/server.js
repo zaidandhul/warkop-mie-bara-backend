@@ -1,5 +1,5 @@
 import express from 'express'
-import { createOrder, getOrder } from './services/orders.js'
+import { claimQris, createOrder, getOrder } from './services/orders.js'
 import { getMenu } from './services/menu.js'
 import { listMenu, listOrders, updateMenuItem, updateOrderPayment, updateOrderStatus } from './services/admin.js'
 import { STAFF_COOKIE, issueToken, jwtSecret, login } from './services/auth.js'
@@ -82,11 +82,15 @@ app.post('/api/orders', orderRateLimit, async (req, res, next) => {
   }
 })
 
+app.post('/api/orders/:id/qris-claim', orderRateLimit, async (req, res) => {
+  res.json(await claimQris(req.params.id))
+})
+
 app.get('/api/orders/:id', async (req, res, next) => {
   try {
     const order = await getOrder(req.params.id)
     if (!order) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' })
-    res.json(order)
+    res.set('Cache-Control', 'no-store').json(order)
   } catch (error) {
     next(error)
   }
@@ -146,7 +150,7 @@ admin.patch('/orders/:id/status', async (req, res) => {
 admin.patch('/orders/:id/payment', async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {}
   if (!('method' in body)) return res.status(400).json({ error: 'Kirim method: "tunai", "qris_manual", atau null.' })
-  res.json(await updateOrderPayment(req.params.id, body.method, req.staff.id))
+  res.json(await updateOrderPayment(req.params.id, body.method, req.staff.id, body.reference))
 })
 admin.get('/menu', async (_req, res) => res.json({ items: await listMenu() }))
 admin.patch('/menu/:id', async (req, res) => {

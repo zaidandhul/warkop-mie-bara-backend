@@ -21,7 +21,7 @@ async function findOrderCodeByIdempotencyKey(connection, idempotencyKey) {
 async function readOrder(connection, orderCode) {
   const [orders] = await connection.execute(
     `SELECT order_code AS id, status, table_number AS tableNumber,
-            payment_method AS paymentMethod, paid_at IS NOT NULL AS paid, subtotal, fee, total, created_at AS createdAt
+            payment_method AS paymentMethod, qris_claimed_at AS qrisClaimedAt, paid_at IS NOT NULL AS paid, subtotal, fee, total, created_at AS createdAt
        FROM orders WHERE order_code = ?`, [orderCode]
   )
   if (!orders.length) return null
@@ -189,6 +189,19 @@ export async function createOrder(payload, { idempotencyKey = null, staffId = nu
   } finally {
     connection.release()
   }
+}
+
+export async function claimQris(orderCode) {
+  const [result] = await pool.execute(
+    `UPDATE orders SET qris_claimed_at = COALESCE(qris_claimed_at, CURRENT_TIMESTAMP)
+      WHERE order_code = ? AND payment_method = 'qris' AND paid_at IS NULL AND status <> 'dibatalkan'`, [orderCode]
+  )
+  const order = await readOrder(pool, orderCode)
+  if (!order) throw invalid('Pesanan tidak ditemukan.', 404)
+  if (!result.affectedRows && !(order.paymentMethod === 'qris' && order.qrisClaimedAt && order.status !== 'dibatalkan')) {
+    throw invalid('Pesanan ini tidak dapat diajukan untuk verifikasi.', 409)
+  }
+  return order
 }
 
 export async function getOrder(orderCode) {

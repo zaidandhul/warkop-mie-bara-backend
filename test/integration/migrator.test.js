@@ -36,9 +36,12 @@ test('database lama tanpa catatan: 001–004 baseline, 005–006 dijalankan, dat
     for (const table of ['staff_audit_log']) await c.query(`DROP TABLE IF EXISTS ${table}`)
     await dropIfExists('ALTER TABLE orders DROP FOREIGN KEY fk_orders_created_by')
     await dropIfExists('ALTER TABLE orders DROP FOREIGN KEY fk_orders_paid_by')
-    await dropIfExists('ALTER TABLE orders DROP CHECK chk_orders_paid')
+    const [[{ version }]] = await c.query('SELECT VERSION() AS version')
+    const checkType = version.includes('MariaDB') ? 'CONSTRAINT' : 'CHECK'
+    await dropIfExists(`ALTER TABLE orders DROP ${checkType} chk_orders_paid`)
     await c.query('ALTER TABLE orders DROP COLUMN source, DROP COLUMN created_by_staff_id, DROP COLUMN paid_at, DROP COLUMN paid_method, DROP COLUMN paid_by_staff_id')
     await c.query('ALTER TABLE staff_users DROP COLUMN is_admin, DROP COLUMN session_version') // 008
+    await c.query("ALTER TABLE orders DROP COLUMN qris_claimed_at, DROP COLUMN qris_reference, MODIFY payment_method ENUM('online','cashier') NOT NULL") // 009
     await insertOrder(c, { code: 'MB-LAMA-1', phone: '081200000001' })
     await insertOrder(c, { code: 'MB-LAMA-2' })
   }, database)
